@@ -3,13 +3,207 @@ title: "3_alkalom_hazi"
 output: html_document
 ---
 
+### GitHub setup
 ```{r}
-usethis::use_git() # inicializál egy git repository-t
-usethis::use_readme_md() # létrehoz egy README.md-t
+# usethis::use_git() # inicializál egy git repository-t
+# usethis::use_readme_md() # létrehoz egy README.md-t
+# usethis::use_github(protocol = "ssh") # létrehoz egy GitHub repository-t és összekapcsolja a helyi repository-val
+
+# első commit (RStudio Git panelen): Git panel (jobb felül) → jelöld a fájl(oka)t → Commit → üzenet: “Initial commit”.
+# ssh -T git@github.com  -> # console-ban kell lefuttatni tesztként
+  
+# usethis::proj_get()  # ellenőrzi, hogy valóban az aktív projektben vagyunk-e
+
+# 1. Ha még nincs origin (nem kötötted GitHubhoz)
+#       R Console (nem a Terminal): 
+#        usethis::use_github(protocol = "ssh") 
+#       Ez létrehozza a GitHub repót, beállítja az origin-t és azonnal pushol.
+# 2. Hol találod a Push gombot / mit látsz?
+#        RStudio jobb felső sarok → Git panel.
+#        Gombok: Commit, Pull, Push, History, More.
+#      Ha a Push gomb szürke:
+#        nincs origin → állítsd be (1. pont),
+#        vagy nincs commit → már van, tehát akkor inkább origin hiányzik.
 ```
 
+### Library
+```{r}
+library(tidyverse)
+library(scales)
+library(xtable)
+library(modelsummary)
+library(modeldata)
+library(ggthemes)
+library(ggrepel)
+```
+
+### Data
+```{r}
+# install.packages(c("data.table", "vroom", "arrow", "duckdb", "DBI"))
+library(data.table)
+data.table::setDTthreads(parallel::detectCores())
+gravity <- fread("D:/Rajk/III/III. Öko I/1_alkalom/1_alkalom_hazi/gravity/Gravity_V202211.csv")
+```
+
+### 0.1) Szűkítés az origin országra és évre
+```{r}
+hun_2010 <- gravity %>%
+  filter(year == 2010, iso3_o == "HUN") %>%
+  select(-year, -iso3_o, -country_id_d, -gmt_offset_2020_o, -gmt_offset_2020_o, diplo_disagreement, legal_old_o, legal_old_d, legal_new_o, legal_new_d) # kivettem néhány dolgot amire biztosan nem lesz szükség
+```
+
+### 0.2) Szűkítés a kereskedelmi viszonyra, a WTO változót használom
+##### wto - 1 if country currently is a WTO member
+##### fta_wto_raw - 1 if pair currently engaged in a regional trade agreement
+```{r}
+hun_2010 <- hun_2010 %>%
+  filter(fta_wto == 1 | fta_wto_raw == 1)
+```
+
+### 1.a) Két kvantitatív változó - mik Magyarország legfontosabb partnerei import és export szerint?
+##### tradeflow_imf_o - Trade flow as reported by the exporter (in thousands current US$)
+##### tradeflow_imf_d - Trade flow as reported by the importer (in thousands current US$)
+```{r}
+hun_2010 <- hun_2010 %>%
+  filter(!is.na(tradeflow_imf_o), !is.na(tradeflow_imf_d))
+```
+
+### 1.b) Scatter plot
+######## 2010-re fókuszálva az IMF kereskedelmi adatai alapján vizsgáltam Magyarország partnereit, és csak azokat az országokat tartottam meg, ahol az adott évben az összesített kétoldalú kereskedelem meghaladta az 500 000 USD-t. A szórásdiagramon a narancssárga, 45°-os referenciaegyenes az import = export (1:1) arányt jelöli. Ehhez viszonyítva Magyarország kereskedelmi pozíciói a narancssárga OLS-illesztett egyenes körül helyezkednek el, ami azt mutatja, hogy a partnerek többségénél az export magasabb az importnál, tehát a minta erősen exportorientált. A pontfelhőben a legnagyobb volumenű partner egyértelműen Németország, amely messze kiemelkedik a kereskedelmi értékek nagyságában.
+```{r}
+hun_2010_plot <- hun_2010 %>%
+  filter(!is.na(tradeflow_imf_o), !is.na(tradeflow_imf_d),
+         tradeflow_imf_o > 500000, tradeflow_imf_d > 500000)
+
+# közös felső határ, hogy a 45°-os vonal átlósan végigérjen
+max_lim <- max(hun_2010_plot$tradeflow_imf_o,
+               hun_2010_plot$tradeflow_imf_d, na.rm = TRUE)
+
+ggplot(hun_2010_plot,
+       aes(x = tradeflow_imf_o, y = tradeflow_imf_d, label = iso3_d)) +
+  geom_point(color = "blue", alpha = 0.6) +
+  scale_x_continuous(labels = comma) +
+  scale_y_continuous(labels = comma) +
+  # 45°-os narancssárga referencia: y = x
+  geom_abline(slope = 1, intercept = 0, color = "orange", linewidth = 1) +
+  # (opcionális) piros OLS illesztett egyenes
+  geom_smooth(method = "lm", se = FALSE, color = "red") +
+  geom_text_repel(size = 3, min.segment.length = 0, max.overlaps = Inf) +
+  # 1:1 arány + közös tartomány, hogy a vonal tényleg átlós legyen
+  # coord_fixed(ratio = 1, xlim = c(5e5, max_lim), ylim = c(5e5, max_lim)) +
+  labs(
+    title = "Magyarország legfontosabb kereskedelmi partnerei (2010)",
+    x = "Export (USD)",
+    y = "Import (USD)"
+  ) +
+  theme_minimal()
+```
+
+### 1.c) A két változó közötti korreláció
+######## A számok azt mondják, hogy a magyar exporteri és importeri jelentésekből számolt kereskedelmi értékek 2010-ben szinte tökéletesen együtt mozognak: a Pearson-korreláció r = 0,999, ami gyakorlatban azt jelenti, hogy az egyik sorozatból a másik szinte hibátlanul lineárisan előrejelezhető (≈R² = 0,998). A 95%-os konfidenciaintervallum [0,99837; 0,99942] nagyon szűk és 1-hez közeli, vagyis a becslés nagyon precíz, és a valódi (populációs) korreláció is extrém magas. A t = 172,71 és df = 58 (≈ n = 60 pár) azt mutatja, hogy a megfigyelt együttmozgás messze nagyobb annál, mint amit véletlen hozhatna; ezt tükrözi a p < 2,2×10⁻¹⁶, tehát a „nincs kapcsolat” nullhipotézist egyértelműen elutasítjuk.
 
 ```{r}
+cor.test(hun_2010$tradeflow_imf_o,
+         hun_2010$tradeflow_imf_d,
+         alternative = "two.sided",
+         method = "pearson",
+         conf.level = 0.95)
+```
 
+### 1.d) Bootstrap
+######## A korreláció értéke -1 és 1 között lehet; 1 a „szinte tökéletes együttmozgás”. Ebben az esetben a „valódi” korreláció nagyon közel van az 1-hez: bár nem tudjuk pontosan mennyi, a bootstrap alapján szinte biztos, hogy 0,994 és 0,9998 közé esik. Vagyis a két mérés szinte teljesen együtt mozog: ha az egyik nő, a másik is szinte biztosan és nagyon hasonlóan nő.
+
+```{r}
+library(boot)
+
+# 1) Adatelőkészítés – komplett párok
+df <- hun_2010 %>%
+  filter(!is.na(tradeflow_imf_o), !is.na(tradeflow_imf_d)) %>%
+  select(tradeflow_imf_o, tradeflow_imf_d)
+
+# # df <- df %>% filter(tradeflow_imf_o > 500000, tradeflow_imf_d > 500000)
+
+# 2) Statisztika-függvény a boot() számára - A boot() minden replikációban átadja ennek a függvénynek az eredeti adatkeretet (data) és egy indexvektort (indices), amely az adott bootstrap-mintában szereplő sorok sorszáma.
+cor_stat <- function(data, indices) {
+  d <- data[indices, , drop = FALSE]  # visszatevéses újramintázás
+  cor(d$tradeflow_imf_o, d$tradeflow_imf_d, method = "pearson")
+}
+
+# 3) Bootstrap futtatása: B = 10 000
+B <- 10000
+boot_out <- boot(data = df, statistic = cor_stat, R = B) # ata = df: az eredeti adatkeret, amelynek két oszlopa legalább tradeflow_imf_o és tradeflow_imf_d.statistic = cor_stat: a fent definiált függvény, amit minden replikációban meghív a boot(). R = B: a replikációk száma (10 000).
+
+# 4) Percentilis és BCa konfidenciaintervallumok
+ci_out <- boot.ci(boot_out, type = c("perc", "bca", "basic", "norm"))
+ci_out  # részletes összefoglaló
+
+# Külön a percentilis CI (mint a korábbi kézi megoldás):
+boot_ci <- quantile(boot_out$t, probs = c(0.025, 0.975), na.rm = TRUE) # ezek a paraméterek meg voltak adva
+boot_ci
+
+# Ábra
+ggplot(data.frame(r = boot_out$t), aes(x = r)) +
+  geom_histogram(bins = 50, alpha = 0.8) +
+  geom_vline(xintercept = boot_ci, linetype = "dashed", linewidth = 1) +
+  labs(
+    title = "Bootstrap korreláció-eloszlás (B = 10 000)",
+    x = "Pearson-korreláció",
+    y = "Gyakoriság"
+  ) +
+  theme_minimal()
+```
+### 1.e) Szöveges elemzés
+######## A fenti elemzés alapján habár Magyarország határozottan exportorientált, az export és import gyakorlatilag kéz a kézben mozog. Könnyen lehet, hogy hasonló méretű vagy gazdasági struktúrájú országban is hasonlót lehetne megfigyelni, azonban számos olyan országot is fel tudunk sorolni, ahol a fizetési mérleg erősen meg van billenve pl. Kína. Azaz, nem érdemes ezt az elemzés más országra rávetítenünk. Mindazonáltal valószínűleg nagyságrendileg elmondható az fejlett világ országairől, hogy többnyire ezt a mintát követik, világszinten - főleg harmadik világbeli országok esetén ezt nem lehetne elmondani. Ami a következő 5 évet illeti, amennyiben Magyarországon az autóipar az előrejelzéseknek megfelelően visszaesik, könnyen elképzelhető, hogy az export és import arány még jobban fog közelíteni az 1:1 arányhoz.
+
+
+### +1)
+######## az eredeti eloszlások nagy mértékben jobbra ferdeek (USD-ben mérve széles szórással), a z-skálán ez egységesített mértékben jelenik meg; a két változó együttmozgásának erőssége viszont változatlanul extrém magas marad.
+
+```{r}
+# 0) Minta: komplett párok 
+df <- hun_2010 %>%
+  filter(!is.na(tradeflow_imf_o), !is.na(tradeflow_imf_d))
+# df <- df %>% filter(tradeflow_imf_o > 500000, tradeflow_imf_d > 500000)
+
+# 1) Standardizálás (z-score: (x - átlag) / szórás)
+df <- df %>%
+  mutate(
+    z_export = as.numeric(scale(tradeflow_imf_o)),
+    z_import = as.numeric(scale(tradeflow_imf_d))
+  )
+
+# 2) Hisztogramok a standardizált változókról
+df_long <- df %>%
+  select(z_export, z_import) %>%
+  pivot_longer(everything(), names_to = "valtozo", values_to = "z")
+
+ggplot(df_long, aes(x = z)) +
+  geom_histogram(bins = 30, alpha = 0.85) +
+  facet_wrap(~ valtozo, ncol = 1) +
+  labs(title = "Standardizált változók hisztogramjai",
+       x = "z-érték", y = "Gyakoriság") +
+  theme_minimal()
+
+# 3) Átlag és szórás a standardizált és az eredeti változókra
+stat_std <- df %>%
+  summarize(
+    mean_z_export = mean(z_export), sd_z_export = sd(z_export),
+    mean_z_import = mean(z_import), sd_z_import = sd(z_import)
+  )
+
+stat_orig <- df %>%
+  summarize(
+    mean_export = mean(tradeflow_imf_o), sd_export = sd(tradeflow_imf_o),
+    mean_import = mean(tradeflow_imf_d), sd_import = sd(tradeflow_imf_d)
+  )
+
+print(stat_std)
+print(stat_orig)
+
+# 4) Korreláció a standardizált változók között, és összehasonlítás az eredetivel
+r_std  <- cor(df$z_export, df$z_import, method = "pearson")
+r_orig <- cor(df$tradeflow_imf_o, df$tradeflow_imf_d, method = "pearson")
+c(r_std = r_std, r_orig = r_orig)
+all.equal(r_std, r_orig)  # várhatóan TRUE (numerikus kerekítési eltérésen belül)
 ```
 
