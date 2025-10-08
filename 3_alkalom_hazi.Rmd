@@ -1,0 +1,9 @@
+---
+title: "3_alkalom_hazi"
+output: html_document
+---
+
+```{r}
+# Load necessary libraries
+```
+
