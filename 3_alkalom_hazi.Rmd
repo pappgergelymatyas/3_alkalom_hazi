@@ -4,6 +4,12 @@ output: html_document
 ---
 
 ```{r}
-# Load necessary libraries
+usethis::use_git() # inicializál egy git repository-t
+usethis::use_readme_md() # létrehoz egy README.md-t
+```
+
+
+```{r}
+
 ```
 
